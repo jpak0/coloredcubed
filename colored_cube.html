@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Colored Cube - WebGL | CSC 405</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background: #0d1117;
+            color: #c9d1d9;
+            padding: 24px;
+            min-height: 100vh;
+        }
+        h1 { color: #58a6ff; margin-bottom: 4px; font-size: 1.6rem; }
+        .subtitle { color: #8b949e; font-size: 0.85rem; margin-bottom: 16px; }
+        canvas {
+            border: 2px solid #30363d;
+            border-radius: 8px;
+            display: block;
+        }
+        .controls {
+            margin-top: 16px;
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background: #161b22;
+            border: 1px solid #30363d;
+            padding: 10px 16px;
+            border-radius: 8px;
+            min-width: 160px;
+        }
+        label { font-size: 0.78rem; color: #8b949e; margin-bottom: 6px; }
+        label span { color: #58a6ff; font-weight: bold; }
+        input[type="range"] { width: 140px; accent-color: #58a6ff; cursor: pointer; }
+        .btn {
+            background: #21262d;
+            color: #c9d1d9;
+            border: 1px solid #30363d;
+            padding: 6px 18px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.85rem;
+            margin-top: 8px;
+            transition: background 0.2s;
+        }
+        .btn:hover { background: #2563eb; color: white; border-color: #2563eb; }
+        .info {
+            margin-top: 16px;
+            max-width: 620px;
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 12px 16px;
+            font-size: 0.8rem;
+            color: #8b949e;
+            line-height: 1.6;
+            text-align: center;
+        }
+        .info strong { color: #58a6ff; }
+    </style>
+</head>
+<body>
+    <h1>Colored Cube</h1>
+    <p class="subtitle">CSC 405 — Module 4 Critical Thinking | WebGL + Perspective Projection</p>
+
+    <!-- WebGL rendering surface -->
+    <canvas id="gl-canvas" width="600" height="600"></canvas>
+
+    <div class="controls">
+        <div class="control-group">
+            <label for="speedX">Rotation X: <span id="speedXLabel">1.0</span>x</label>
+            <input type="range" id="speedX" min="0" max="5" step="0.1" value="1.0">
+        </div>
+        <div class="control-group">
+            <label for="speedY">Rotation Y: <span id="speedYLabel">1.5</span>x</label>
+            <input type="range" id="speedY" min="0" max="5" step="0.1" value="1.5">
+        </div>
+        <div class="control-group">
+            <label for="fov">Field of View: <span id="fovLabel">45</span>&deg;</label>
+            <input type="range" id="fov" min="20" max="120" step="1" value="45">
+        </div>
+        <div class="control-group" style="justify-content:center;">
+            <button class="btn" id="pauseBtn">&#9646;&#9646; Pause</button>
+        </div>
+    </div>
+
+    <div class="info">
+        <strong>Vertex Shader:</strong> applies Model &times; View &times; Projection matrices to each vertex position.
+        &nbsp;|&nbsp;
+        <strong>Fragment Shader:</strong> outputs the interpolated per-vertex color.
+        &nbsp;|&nbsp; Each of the 8 corners has a unique color; the 6 faces show gradient blending.
+    </div>
+
+    <script>
+        // ================================================================
+        // CSC 405 - Module 4: Colored Cube via WebGL
+        //
+        // Geometry  : Unit cube, 8 vertices, 12 triangles (2 per face)
+        // Shaders   : Vertex shader applies MVP matrix transform;
+        //             fragment shader outputs interpolated vertex color.
+        // Buffers   : positionBuffer (vec3 × 8), colorBuffer (vec3 × 8),
+        //             indexBuffer (uint16 × 36)
+        // Transforms: Model (dual-axis rotation), View (camera pullback),
+        //             Projection (perspective)
+        // Render    : requestAnimationFrame loop — updates angles each frame
+        // ================================================================
+
+
+        // ----------------------------------------------------------------
+        // VERTEX SHADER
+        // Receives per-vertex position (vec3) and color (vec3).
+        // Applies the combined MVP matrix to produce clip-space position.
+        // Passes color to the fragment stage as a varying.
+        // ----------------------------------------------------------------
+        const vertexShaderSource = `
+            attribute vec3 aPosition;   /* clip-space vertex position      */
+            attribute vec3 aColor;      /* per-vertex RGB color            */
+
+            uniform mat4 uModel;        /* model matrix  (rotation)        */
+            uniform mat4 uView;         /* view matrix   (camera)          */
+            uniform mat4 uProjection;   /* projection matrix (perspective) */
+
+            varying vec3 vColor;        /* forwarded to fragment shader    */
+
+            void main() {
+                vColor = aColor;
+                /* Chain: Projection * View * Model * vertex position */
+                gl_Position = uProjection * uView * uModel * vec4(aPosition, 1.0);
+            }
+        `;
+
+        // ----------------------------------------------------------------
+        // FRAGMENT SHADER
+        // Outputs the interpolated color received from the vertex stage.
+        // ----------------------------------------------------------------
+        const fragmentShaderSource = `
+            precision mediump float;
+            varying vec3 vColor;
+
+            void main() {
+                gl_FragColor = vec4(vColor, 1.0);   /* RGBA, alpha = 1.0 */
+            }
+        `;
+
+
+        // ----------------------------------------------------------------
+        // CUBE GEOMETRY
+        //
+        // 8 corner vertices of a unit cube centered at the origin.
+        // Each vertex is assigned a unique color whose RGB channels map
+        // directly to the (x, y, z) sign of the corner (+1 → 1.0, -1 → 0.0).
+        //
+        // Corner → Color mapping:
+        //   (-1,-1,-1) black    ( 1,-1,-1) red      ( 1, 1,-1) yellow
+        //   (-1, 1,-1) green    (-1,-1, 1) blue      ( 1,-1, 1) magenta
+        //   ( 1, 1, 1) white    (-1, 1, 1) cyan
+        // ----------------------------------------------------------------
+        const positions = new Float32Array([
+        //   x     y     z
+            -1.0, -1.0, -1.0,  // vertex 0  black
+             1.0, -1.0, -1.0,  // vertex 1  red
+             1.0,  1.0, -1.0,  // vertex 2  yellow
+            -1.0,  1.0, -1.0,  // vertex 3  green
+            -1.0, -1.0,  1.0,  // vertex 4  blue
+             1.0, -1.0,  1.0,  // vertex 5  magenta
+             1.0,  1.0,  1.0,  // vertex 6  white
+            -1.0,  1.0,  1.0,  // vertex 7  cyan
+        ]);
+
+        const colors = new Float32Array([
+        //   r     g     b
+             0.0,  0.0,  0.0,  // 0: black
+             1.0,  0.0,  0.0,  // 1: red
+             1.0,  1.0,  0.0,  // 2: yellow
+             0.0,  1.0,  0.0,  // 3: green
+             0.0,  0.0,  1.0,  // 4: blue
+             1.0,  0.0,  1.0,  // 5: magenta
+             1.0,  1.0,  1.0,  // 6: white
+             0.0,  1.0,  1.0,  // 7: cyan
+        ]);
+
+        // 12 triangles (2 per face) defined with CCW winding viewed from outside
+        const indices = new Uint16Array([
+            0, 1, 2,   0, 2, 3,   // front  face (z = -1)
+            4, 7, 6,   4, 6, 5,   // back   face (z = +1)
+            3, 2, 6,   3, 6, 7,   // top    face (y = +1)
+            0, 4, 5,   0, 5, 1,   // bottom face (y = -1)
+            1, 5, 6,   1, 6, 2,   // right  face (x = +1)
+            0, 3, 7,   0, 7, 4,   // left   face (x = -1)
+        ]);
+
+
+        // ----------------------------------------------------------------
+        // MATRIX MATH UTILITIES  (column-major Float32Array, WebGL style)
+        // ----------------------------------------------------------------
+
+        /** 4×4 identity matrix */
+        function mat4Identity() {
+            return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        }
+
+        /** C = A * B  (standard matrix multiply, column-major) */
+        function mat4Multiply(a, b) {
+            const c = new Float32Array(16);
+            for (let col = 0; col < 4; col++)
+                for (let row = 0; row < 4; row++) {
+                    let sum = 0;
+                    for (let k = 0; k < 4; k++) sum += a[k*4+row] * b[col*4+k];
+                    c[col*4+row] = sum;
+                }
+            return c;
+        }
+
+        /** Rotation around the X axis by 'angle' radians */
+        function mat4RotateX(angle) {
+            const c = Math.cos(angle), s = Math.sin(angle);
+            return new Float32Array([
+                1, 0, 0, 0,
+                0, c, s, 0,
+                0,-s, c, 0,
+                0, 0, 0, 1
+            ]);
+        }
+
+        /** Rotation around the Y axis by 'angle' radians */
+        function mat4RotateY(angle) {
+            const c = Math.cos(angle), s = Math.sin(angle);
+            return new Float32Array([
+                 c, 0,-s, 0,
+                 0, 1, 0, 0,
+                 s, 0, c, 0,
+                 0, 0, 0, 1
+            ]);
+        }
+
+        /**
+         * Perspective projection matrix.
+         * @param {number} fovY   - vertical field of view in radians
+         * @param {number} aspect - width / height ratio
+         * @param {number} near   - near clipping plane distance
+         * @param {number} far    - far  clipping plane distance
+         */
+        function mat4Perspective(fovY, aspect, near, far) {
+            const f   = 1.0 / Math.tan(fovY * 0.5);
+            const nf  = 1.0 / (near - far);
+            return new Float32Array([
+                f / aspect, 0, 0,                    0,
+                0,          f, 0,                    0,
+                0,          0, (far + near) * nf,   -1,
+                0,          0, 2 * far * near * nf,  0
+            ]);
+        }
+
+        /** Translation matrix (tx, ty, tz) */
+        function mat4Translate(tx, ty, tz) {
+            return new Float32Array([
+                1,  0,  0,  0,
+                0,  1,  0,  0,
+                0,  0,  1,  0,
+                tx, ty, tz, 1
+            ]);
+        }
+
+
+        // ----------------------------------------------------------------
+        // WEBGL CONTEXT SETUP
+        // ----------------------------------------------------------------
+        const canvas = document.getElementById('gl-canvas');
+        const gl     = canvas.getContext('webgl');
+        if (!gl) { alert('WebGL not supported'); throw new Error('No WebGL'); }
+
+        function compileShader(type, src) {
+            const s = gl.createShader(type);
+            gl.shaderSource(s, src);
+            gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+                throw new Error('Shader error: ' + gl.getShaderInfoLog(s));
+            return s;
+        }
+
+        function createProgram(vs, fs) {
+            const p = gl.createProgram();
+            gl.attachShader(p, compileShader(gl.VERTEX_SHADER,   vs));
+            gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fs));
+            gl.linkProgram(p);
+            if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+                throw new Error('Link error: ' + gl.getProgramInfoLog(p));
+            return p;
+        }
+
+        const program = createProgram(vertexShaderSource, fragmentShaderSource);
+        gl.useProgram(program);
+
+        // Attribute locations
+        const aPositionLoc = gl.getAttribLocation(program, 'aPosition');
+        const aColorLoc    = gl.getAttribLocation(program, 'aColor');
+
+        // Uniform locations (MVP matrices)
+        const uModelLoc      = gl.getUniformLocation(program, 'uModel');
+        const uViewLoc       = gl.getUniformLocation(program, 'uView');
+        const uProjectionLoc = gl.getUniformLocation(program, 'uProjection');
+
+
+        // ----------------------------------------------------------------
+        // BUFFER SETUP
+        // Upload vertex positions, vertex colors, and face indices to GPU.
+        // ----------------------------------------------------------------
+
+        // Position buffer — vec3 per vertex
+        const positionBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(aPositionLoc);
+        gl.vertexAttribPointer(aPositionLoc, 3, gl.FLOAT, false, 0, 0);
+
+        // Color buffer — vec3 per vertex
+        const colorBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(aColorLoc);
+        gl.vertexAttribPointer(aColorLoc, 3, gl.FLOAT, false, 0, 0);
+
+        // Index buffer — 36 indices defining 12 triangles
+        const indexBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+
+        // Enable depth testing — essential for correct 3D face ordering
+        gl.enable(gl.DEPTH_TEST);
+        gl.clearColor(0.05, 0.07, 0.10, 1.0);   // dark background
+
+
+        // ----------------------------------------------------------------
+        // RENDER STATE
+        // ----------------------------------------------------------------
+        let angleX  = 0.3;   // initial tilt so cube is visible
+        let angleY  = 0.0;
+        let paused  = false;
+        let lastTime = 0;
+
+        // Speed factors read from controls
+        let sX = 1.0, sY = 1.5;
+
+
+        // ----------------------------------------------------------------
+        // RENDER LOOP
+        // Called every frame via requestAnimationFrame.
+        // Each frame: update rotation angles → rebuild MVP matrices →
+        //             upload uniforms → clear → draw elements.
+        // ----------------------------------------------------------------
+        function render(timestamp) {
+            if (!paused) {
+                const dt = (timestamp - lastTime) / 1000;   // seconds since last frame
+                lastTime = timestamp;
+
+                // Accumulate rotation angles scaled by user speed controls
+                angleX += 0.4 * sX * dt;
+                angleY += 0.7 * sY * dt;
+            } else {
+                lastTime = timestamp;
+            }
+
+            // --- Build Model matrix (rotation around X then Y) ---
+            const model = mat4Multiply(mat4RotateX(angleX), mat4RotateY(angleY));
+
+            // --- Build View matrix (move scene 4 units back from camera) ---
+            const view = mat4Translate(0.0, 0.0, -4.0);
+
+            // --- Build Projection matrix (perspective) ---
+            const fovDeg = parseFloat(document.getElementById('fov').value);
+            const proj   = mat4Perspective(
+                fovDeg * Math.PI / 180,
+                canvas.width / canvas.height,
+                0.1,
+                100.0
+            );
+
+            // --- Upload uniform matrices to the vertex shader ---
+            gl.uniformMatrix4fv(uModelLoc,      false, model);
+            gl.uniformMatrix4fv(uViewLoc,       false, view);
+            gl.uniformMatrix4fv(uProjectionLoc, false, proj);
+
+            // --- Clear color and depth buffers ---
+            gl.viewport(0, 0, canvas.width, canvas.height);
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+            // --- Draw call: render 12 triangles (36 indices) ---
+            // gl.TRIANGLES: each group of 3 indices defines one triangle
+            gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
+
+            requestAnimationFrame(render);
+        }
+
+
+        // ----------------------------------------------------------------
+        // EVENT LISTENERS
+        // ----------------------------------------------------------------
+        document.getElementById('speedX').addEventListener('input', function() {
+            sX = parseFloat(this.value);
+            document.getElementById('speedXLabel').textContent = sX.toFixed(1);
+        });
+        document.getElementById('speedY').addEventListener('input', function() {
+            sY = parseFloat(this.value);
+            document.getElementById('speedYLabel').textContent = sY.toFixed(1);
+        });
+        document.getElementById('fov').addEventListener('input', function() {
+            document.getElementById('fovLabel').textContent = this.value;
+        });
+        document.getElementById('pauseBtn').addEventListener('click', function() {
+            paused = !paused;
+            this.textContent = paused ? '▶ Resume' : '⏸ Pause';
+        });
+
+        // Kick off the render loop
+        requestAnimationFrame(render);
+    </script>
+</body>
+</html>
